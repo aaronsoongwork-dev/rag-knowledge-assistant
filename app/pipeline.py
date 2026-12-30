@@ -18,7 +18,7 @@ from app.docstore import DocStore
 from app.embeddings import Embedder, build_embedder
 from app.ingestion import chunk_sections, load_document
 from app.ingestion.loaders import file_extension
-from app.llm import ClaudeLLM
+from app.llm import GeminiLLM
 from app.models import (
     Document,
     DocumentTooLargeError,
@@ -46,13 +46,13 @@ class IngestResult:
 class KnowledgeAssistant:
     def __init__(self, settings: Settings, *, embedder: Embedder | None = None,
                  vector_store: VectorStore | None = None, reranker: Reranker | None | str = "auto",
-                 llm: ClaudeLLM | None = None):
+                 llm: GeminiLLM | None = None):
         self.settings = settings
         self.docstore = DocStore(settings.db_path)
         self.embedder = embedder or build_embedder(settings)
         self.vector_store = vector_store or build_vector_store(settings, self.docstore)
         self.reranker = build_reranker(settings) if reranker == "auto" else reranker
-        self.llm = llm or ClaudeLLM(settings)
+        self.llm = llm or GeminiLLM(settings)
         self.conversations = ConversationStore(max_turns=settings.max_history_turns)
         self.bm25 = BM25Index()
         self.retriever = HybridRetriever(
@@ -194,7 +194,7 @@ class KnowledgeAssistant:
             "embedder": self.embedder.name,
             "vector_store": self.vector_store.name,
             "reranker": self.reranker.name if self.reranker else None,
-            "llm_model": self.settings.anthropic_model,
+            "llm_model": self.settings.gemini_model,
             "index_signature": stored,
             "index_stale": self.index_is_stale(),
             "retrieval": {

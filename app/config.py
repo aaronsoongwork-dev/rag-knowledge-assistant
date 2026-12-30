@@ -26,24 +26,15 @@ def _env_int(name: str, default: int) -> int:
         raise ValueError(f"Environment variable {name} must be an integer, got {raw!r}") from exc
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "on"}
-
-
 @dataclass(frozen=True)
 class Settings:
     # Storage
     data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "data")
 
-    # Claude
-    anthropic_model: str = "claude-opus-5-5"
-    answer_effort: str = "medium"  # low | medium | high | xhigh | max
-    rewrite_effort: str = "low"
-    use_refusal_fallbacks: bool = True
-    answer_max_tokens: int = 16000
+    # Gemini
+    gemini_model: str = "gemini-flash-latest"
+    gemini_api_key: str | None = None
+    answer_max_tokens: int = 16000  # includes the model's thinking tokens
 
     # Embeddings: auto | cohere | pinecone | fastembed | hashing
     embedding_provider: str = "auto"
@@ -98,10 +89,9 @@ def load_settings(env_file: str | os.PathLike | None = None) -> Settings:
 
     settings = Settings(
         data_dir=data_dir,
-        anthropic_model=_env("ANTHROPIC_MODEL", "claude-opus-5-5"),
-        answer_effort=_env("ANSWER_EFFORT", "medium"),
-        rewrite_effort=_env("REWRITE_EFFORT", "low"),
-        use_refusal_fallbacks=_env_bool("USE_REFUSAL_FALLBACKS", True),
+        gemini_model=_env("GEMINI_MODEL", "gemini-flash-latest"),
+        gemini_api_key=(os.environ.get("GEMINI_API_KEY", "").strip()
+                        or os.environ.get("GOOGLE_API_KEY", "").strip() or None),
         answer_max_tokens=_env_int("ANSWER_MAX_TOKENS", 16000),
         embedding_provider=_env("EMBEDDING_PROVIDER", "auto").lower(),
         cohere_embed_model=_env("COHERE_EMBED_MODEL", "embed-v4.0"),
@@ -143,6 +133,5 @@ def validate(s: Settings) -> None:
         raise ValueError("Chunk size and retrieval sizes must be positive")
     if s.chunk_overlap < 0 or s.max_history_turns < 0 or s.max_upload_mb <= 0:
         raise ValueError("CHUNK_OVERLAP / MAX_HISTORY_TURNS must be >= 0 and MAX_UPLOAD_MB > 0")
-    for name in ("answer_effort", "rewrite_effort"):
-        if getattr(s, name) not in {"low", "medium", "high", "xhigh", "max"}:
-            raise ValueError(f"{name.upper()} must be low|medium|high|xhigh|max")
+    if s.answer_max_tokens <= 0:
+        raise ValueError("ANSWER_MAX_TOKENS must be positive")

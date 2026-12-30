@@ -1,42 +1,43 @@
-"""Claude: follow-up query rewriting and grounded answers with native citations.
+"""Gemini: follow-up query rewriting and grounded answers with citations.
 
-Each retrieved chunk is sent as its own `document` content block with `citations: {enabled: true}`.
-Claude then returns text blocks whose `citations` point at a `document_index`, which we map back
-to the chunk (file, page/heading) - the citation is produced by the API, not parsed out of the
-model's free text, so it always refers to a real retrieved passage.
+Retrieved chunks are numbered and sent inside <source id="n"> tags. Gemini is told to cite with
+[n] after each claim; we parse those markers, drop any number that was not a retrieved source, and
+renumber sources in order of first use. Unlike an API-level citation feature this is prompt-based:
+the model can still attach a marker to the wrong passage, so measure it with the eval.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-import anthropic
+from google import genai
+from google.genai import errors, types
 
 from app.config import Settings
 from app.conversation import Turn
 from app.models import Chunk, LLMUnavailableError, ProviderError
-
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 ANSWER_SYSTEM_PROMPT = """\
 You are the company's internal knowledge assistant. Employees ask you about HR policies, the \
 employee handbook, technical documentation, internal SOPs, product specifications and company \
 guidelines.
 
-Answer using only the information in the provided documents. Each document is an excerpt from an \
+Answer using only the information in the sources provided. Each source is an excerpt from an \
 internal file; its title gives the file name and the page or section.
 
-- Ground every factual statement in the documents. Citations are attached automatically, so do not \
-write bracketed references, footnotes or a list of sources yourself.
-- If the documents do not contain the answer, say plainly that you could not find it in the \
+- Ground every factual statement in the sources. Right after each sentence or claim, cite the \
+source ids it comes from in square brackets, for example [2] or [1][3]. Use only ids that appear \
+in the sources. Do not add a list of sources or footnotes at the end.
+- If the sources do not contain the answer, say plainly that you could not find it in the \
 knowledge base, and mention any closely related information you did find. Never fill gaps with \
 general knowledge or guesses, and never invent policy details, numbers or names.
-- If two documents disagree, point out the conflict and cite both.
+- If two sources disagree, point out the conflict and cite both.
 - Lead with the direct answer, then the details that matter. Use short bullet lists for steps or \
 several items. Plain Markdown only: bold and bullet lists, no headings or tables.
 - The conversation history is there only to understand what the user refers to; facts must come \
-from the documents."""
+from the sources."""
 
 REWRITE_SYSTEM_PROMPT = """\
 You turn a user's latest message in a conversation into a standalone search query for an internal \
@@ -45,12 +46,17 @@ contractors?") using the conversation, and keep every name, product, number and 
 Output only the rewritten question on a single line, with no preamble or quotes. If the latest \
 message is already standalone, output it unchanged."""
 
+# One or more citation markers: "[2]", "[1, 3]", with optional whitespace before them.
+_CITATION_RE = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+
+_REFUSAL_REASONS = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "MODEL_ARMOR"}
+
 
 @dataclass
 class Source:
     number: int
     chunk: Chunk
-    quotes: list[str] = field(default_factory=list)
+    quotes: list[str] = field(default_factory=list)  # stays empty: Gemini returns no quoted spans
 
     def to_dict(self) -> dict:
         return {
@@ -72,7 +78,7 @@ class Answer:
     plain_text: str  # answer without markers (stored in conversation history)
     segments: list[dict]
     sources: list[Source]
-    stop_reason: str | None
+    stop_reason: str | None  # "end_turn" | "max_tokens" | "refusal" | None
     model: str | None
     usage: dict[str, int] = field(default_factory=dict)
     notice: str | None = None
@@ -97,72 +103,98 @@ def format_history(history: Sequence[Turn]) -> str:
     return "\n".join(lines)
 
 
-def build_document_blocks(chunks: Sequence[Chunk]) -> list[dict]:
-    return [
-        {
-            "type": "document",
-            "source": {"type": "text", "media_type": "text/plain", "data": chunk.text},
-            "title": f"{chunk.filename} ({chunk.location})",
-            "citations": {"enabled": True},
-        }
-        for chunk in chunks
-    ]
+def build_sources_block(chunks: Sequence[Chunk]) -> str:
+    parts = ["<sources>"]
+    for number, chunk in enumerate(chunks, start=1):
+        title = f"{chunk.filename} ({chunk.location})".replace('"', "'")
+        parts.append(f'<source id="{number}" title="{title}">\n{chunk.text}\n</source>')
+    parts.append("</sources>")
+    return "\n".join(parts)
 
 
-def parse_answer(message: Any, chunks: Sequence[Chunk]) -> Answer:
-    """Turn a Messages API response into answer text, segments and numbered sources."""
+def parse_citations(text: str, chunks: Sequence[Chunk]) -> tuple[list[dict], list[Source]]:
+    """Split answer text at [n] markers into segments and numbered sources.
+
+    A marker is only treated as a citation if every number in it is a real source id; anything else
+    (for example "[2026]") is left in the text untouched.
+    """
     segments: list[dict] = []
     sources: list[Source] = []
     number_for_index: dict[int, int] = {}
-    notice = None
-
-    for block in message.content:
-        block_type = getattr(block, "type", None)
-        if block_type == "fallback":
-            notice = "Answered by a fallback model after the primary model declined."
+    pos = 0
+    for match in _CITATION_RE.finditer(text):
+        ids = [int(x) for x in match.group(1).split(",")]
+        if not all(1 <= i <= len(chunks) for i in ids):
             continue
-        if block_type != "text":
-            continue  # thinking blocks etc.
         cited: list[int] = []
-        for citation in getattr(block, "citations", None) or []:
-            index = getattr(citation, "document_index", None)
-            if index is None or not 0 <= index < len(chunks):
-                continue
+        for i in ids:
+            index = i - 1
             if index not in number_for_index:
                 number_for_index[index] = len(sources) + 1
                 sources.append(Source(number=number_for_index[index], chunk=chunks[index]))
-            number = number_for_index[index]
-            quote = (getattr(citation, "cited_text", "") or "").strip()
-            source = sources[number - 1]
-            if quote and quote not in source.quotes:
-                source.quotes.append(quote)
-            if number not in cited:
-                cited.append(number)
-        segments.append({"text": block.text, "citations": cited})
+            if number_for_index[index] not in cited:
+                cited.append(number_for_index[index])
+        before = text[pos:match.start()]
+        if before or not segments:
+            segments.append({"text": before, "citations": cited})
+        else:  # markers back to back, e.g. "[1] [2]": attach to the previous segment
+            segments[-1]["citations"] += [n for n in cited if n not in segments[-1]["citations"]]
+        pos = match.end()
+    if pos < len(text):
+        segments.append({"text": text[pos:], "citations": []})
+    return segments, sources
 
+
+def response_text(response: Any) -> str:
+    """Join the answer's text parts, skipping thought parts."""
+    candidates = getattr(response, "candidates", None) or []
+    if not candidates or candidates[0].content is None:
+        return ""
+    parts = candidates[0].content.parts or []
+    return "".join(p.text for p in parts if p.text and not getattr(p, "thought", False))
+
+
+def _finish_reason(response: Any) -> str | None:
+    candidates = getattr(response, "candidates", None) or []
+    reason = candidates[0].finish_reason if candidates else None
+    return getattr(reason, "name", None) or (str(reason) if reason else None)
+
+
+def _block_reason(response: Any) -> str | None:
+    feedback = getattr(response, "prompt_feedback", None)
+    reason = getattr(feedback, "block_reason", None) if feedback else None
+    return getattr(reason, "name", None) or (str(reason) if reason else None)
+
+
+def parse_answer(response: Any, chunks: Sequence[Chunk]) -> Answer:
+    text = response_text(response).strip()
+    segments, sources = parse_citations(text, chunks)
     plain = "".join(s["text"] for s in segments).strip()
     marked = "".join(s["text"] + "".join(f"[{n}]" for n in s["citations"]) for s in segments).strip()
-    stop_reason = getattr(message, "stop_reason", None)
 
-    if stop_reason == "refusal":
-        details = getattr(message, "stop_details", None)
-        category = getattr(details, "category", None) if details else None
-        notice = "The model declined to answer this request" + (f" (category: {category})." if category else ".")
+    finish = _finish_reason(response)
+    blocked = _block_reason(response)
+    notice = None
+    stop_reason = "end_turn"
+    if blocked or finish in _REFUSAL_REASONS:
+        stop_reason = "refusal"
+        notice = f"The model declined to answer this request ({blocked or finish})."
         if not plain:
             plain = marked = "I can't help with that request."
             segments = [{"text": plain, "citations": []}]
-    elif stop_reason == "max_tokens":
+    elif finish == "MAX_TOKENS":
+        stop_reason = "max_tokens"
         notice = "The answer was cut off because it reached the maximum length."
 
-    usage_obj = getattr(message, "usage", None)
+    meta = getattr(response, "usage_metadata", None)
     usage = {}
-    for key in ("input_tokens", "output_tokens"):
-        value = getattr(usage_obj, key, None)
+    for ours, theirs in (("input_tokens", "prompt_token_count"), ("output_tokens", "candidates_token_count")):
+        value = getattr(meta, theirs, None) if meta else None
         if isinstance(value, int):
-            usage[key] = value
+            usage[ours] = value
 
     return Answer(text=marked, plain_text=plain, segments=segments, sources=sources, stop_reason=stop_reason,
-                  model=getattr(message, "model", None), usage=usage, notice=notice)
+                  model=getattr(response, "model_version", None), usage=usage, notice=notice)
 
 
 NO_CONTEXT_ANSWER = (
@@ -171,7 +203,7 @@ NO_CONTEXT_ANSWER = (
 )
 
 
-class ClaudeLLM:
+class GeminiLLM:
     def __init__(self, settings: Settings, client: Any = None):
         self.settings = settings
         self._client = client
@@ -179,52 +211,48 @@ class ClaudeLLM:
     @property
     def client(self):
         if self._client is None:
-            self._client = anthropic.Anthropic()
+            try:
+                self._client = genai.Client(api_key=self.settings.gemini_api_key)
+            except ValueError as exc:  # raised when no API key is configured
+                raise LLMUnavailableError(
+                    "No Gemini API key found. Set GEMINI_API_KEY in .env, then restart."
+                ) from exc
         return self._client
 
-    def _create(self, **kwargs):
-        params = {"model": self.settings.anthropic_model, **kwargs}
-        if self.settings.use_refusal_fallbacks:
-            # On a safety decline the API re-runs the request on a fallback model inside the same call.
-            params["betas"] = [FALLBACK_BETA]
-            params["fallbacks"] = "default"
+    def _generate(self, *, system: str, prompt: str, max_tokens: int):
         try:
-            return self.client.beta.messages.create(**params)
-        except anthropic.AuthenticationError as exc:
-            raise LLMUnavailableError("Claude rejected the credentials (401). Check ANTHROPIC_API_KEY.") from exc
-        except anthropic.PermissionDeniedError as exc:
-            raise LLMUnavailableError(f"Claude API permission denied: {exc.message}") from exc
-        except anthropic.RateLimitError as exc:
-            raise ProviderError("Claude API rate limit reached; try again shortly.") from exc
-        except anthropic.APIStatusError as exc:
-            raise ProviderError(f"Claude API error ({exc.status_code}): {exc.message}") from exc
-        except anthropic.APIConnectionError as exc:
-            raise ProviderError("Could not reach the Claude API (network error).") from exc
-        except TypeError as exc:
-            if "authentication" in str(exc).lower():
-                raise LLMUnavailableError(
-                    "No Claude credentials found. Run `ant auth login` or set ANTHROPIC_API_KEY, then restart."
-                ) from exc
+            return self.client.models.generate_content(
+                model=self.settings.gemini_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=system, max_output_tokens=max_tokens),
+            )
+        except errors.ClientError as exc:
+            message = exc.message or str(exc)
+            if exc.code in (401, 403) or "api key" in message.lower():
+                raise LLMUnavailableError(f"Gemini rejected the API key ({exc.code}): {message}") from exc
+            if exc.code == 429:
+                raise ProviderError("Gemini API rate limit or quota reached; try again shortly.") from exc
+            raise ProviderError(f"Gemini API error ({exc.code}): {message}") from exc
+        except errors.APIError as exc:
+            raise ProviderError(f"Gemini API error ({exc.code}): {exc.message or exc}") from exc
+        except LLMUnavailableError:
             raise
+        except Exception as exc:  # network failures surface as HTTP-client exceptions
+            raise ProviderError(f"Could not reach the Gemini API: {exc}") from exc
 
     def rewrite_query(self, history: Sequence[Turn], question: str) -> str:
         """Condense a follow-up question plus history into a standalone retrieval query."""
         if not history:
             return question
-        message = self._create(
-            max_tokens=4000,
-            output_config={"effort": self.settings.rewrite_effort},
+        response = self._generate(
             system=REWRITE_SYSTEM_PROMPT,
-            messages=[{
-                "role": "user",
-                "content": f"<conversation>\n{format_history(history)}\n</conversation>\n\n"
-                           f"<latest_message>\n{question}\n</latest_message>",
-            }],
+            prompt=f"<conversation>\n{format_history(history)}\n</conversation>\n\n"
+                   f"<latest_message>\n{question}\n</latest_message>",
+            max_tokens=4000,
         )
-        if getattr(message, "stop_reason", None) == "refusal":
+        if _block_reason(response) or _finish_reason(response) in _REFUSAL_REASONS:
             return question
-        text = "".join(b.text for b in message.content if getattr(b, "type", None) == "text").strip()
-        lines = [line.strip().strip('"').strip() for line in text.splitlines() if line.strip()]
+        lines = [line.strip().strip('"').strip() for line in response_text(response).splitlines() if line.strip()]
         rewritten = lines[0] if lines else ""
         return rewritten if 0 < len(rewritten) <= 500 else question
 
@@ -233,14 +261,10 @@ class ClaudeLLM:
             return Answer(text=NO_CONTEXT_ANSWER, plain_text=NO_CONTEXT_ANSWER,
                           segments=[{"text": NO_CONTEXT_ANSWER, "citations": []}], sources=[],
                           stop_reason=None, model=None)
-        prompt = ""
+        prompt = build_sources_block(chunks) + "\n\n"
         if history:
             prompt += f"<conversation_history>\n{format_history(history)}\n</conversation_history>\n\n"
         prompt += f"Question: {question}"
-        message = self._create(
-            max_tokens=self.settings.answer_max_tokens,
-            output_config={"effort": self.settings.answer_effort},
-            system=ANSWER_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": [*build_document_blocks(chunks), {"type": "text", "text": prompt}]}],
-        )
-        return parse_answer(message, chunks)
+        response = self._generate(system=ANSWER_SYSTEM_PROMPT, prompt=prompt,
+                                  max_tokens=self.settings.answer_max_tokens)
+        return parse_answer(response, chunks)
