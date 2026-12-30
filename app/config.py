@@ -32,7 +32,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "data")
 
     # Gemini
-    gemini_model: str = "gemini-flash-latest"
+    gemini_model: str = "gemini-3.8-flash"
     gemini_api_key: str | None = None
     answer_max_tokens: int = 16000  # includes the model's thinking tokens
 
@@ -89,7 +89,7 @@ def load_settings(env_file: str | os.PathLike | None = None) -> Settings:
 
     settings = Settings(
         data_dir=data_dir,
-        gemini_model=_env("GEMINI_MODEL", "gemini-flash-latest"),
+        gemini_model=_env("GEMINI_MODEL", "gemini-3.8-flash"),
         gemini_api_key=(os.environ.get("GEMINI_API_KEY", "").strip()
                         or os.environ.get("GOOGLE_API_KEY", "").strip() or None),
         answer_max_tokens=_env_int("ANSWER_MAX_TOKENS", 16000),

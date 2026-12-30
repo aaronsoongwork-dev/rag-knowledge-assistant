@@ -24,7 +24,7 @@ def test_ingest_dedup_and_status(loaded_assistant):
     status = loaded_assistant.status()
     assert status["documents"] == 4 and status["chunks"] > 10
     assert status["index_stale"] is False
-    assert status["llm_model"] == "gemini-flash-latest"
+    assert status["llm_model"] == "gemini-3.8-flash"
     again = loaded_assistant.ingest("copy.md", (ROOT / "sample_docs" / "employee_handbook.md").read_bytes())
     assert again.duplicate and again.document.filename == "employee_handbook.md"
     assert loaded_assistant.status()["documents"] == 4
@@ -98,7 +98,7 @@ def test_index_signature_mismatch_requires_reindex(loaded_assistant, settings, f
 def test_ask_sends_numbered_sources_and_maps_citations(loaded_assistant, fake_client):
     result = loaded_assistant.ask("How many vacation days do new employees get?")
     call = fake_client.calls[-1]
-    assert call["model"] == "gemini-flash-latest"
+    assert call["model"] == "gemini-3.8-flash"
     assert call["config"].system_instruction.startswith("You are the company's internal knowledge assistant")
     assert call["config"].max_output_tokens == 16000
     prompt = call["contents"]
