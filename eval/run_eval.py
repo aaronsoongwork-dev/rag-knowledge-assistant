@@ -2,7 +2,7 @@
 
     python eval/run_eval.py                  # BM25 vs vector vs hybrid (vs hybrid+rerank if Cohere is set)
     python eval/run_eval.py -k 3 --verbose   # list the questions each retriever missed
-    python eval/run_eval.py --with-answers   # also ask Claude each question and check its citations (costs API calls)
+    python eval/run_eval.py --with-answers   # also ask Gemini each question and check its citations (costs API calls)
 
 The sample documents are indexed into a temporary local store, so your real index (and your
 Pinecone index) is never touched. The embedding model and reranker come from your .env settings.
@@ -30,7 +30,7 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, default=ROOT / "eval" / "dataset.json")
     parser.add_argument("-k", type=int, default=5)
     parser.add_argument("--verbose", action="store_true")
-    parser.add_argument("--with-answers", action="store_true", help="also evaluate Claude's cited answers")
+    parser.add_argument("--with-answers", action="store_true", help="also evaluate Gemini's cited answers")
     args = parser.parse_args()
     sys.stdout.reconfigure(errors="replace")  # never crash on characters the console can't show
 
@@ -62,7 +62,7 @@ def main() -> int:
                             print(f"  - {q}")
 
             if args.with_answers:
-                print("\nAnswer evaluation (Claude):")
+                print("\nAnswer evaluation (Gemini):")
                 cited_ok = 0
                 for item in items:
                     result = assistant.ask(item.question)  # new session per question

@@ -68,7 +68,7 @@ def test_validation_and_error_mapping(client, assistant, monkeypatch):
     upload(client, "employee_handbook.md")
 
     def no_llm(*a, **k):
-        raise LLMUnavailableError("No Claude credentials found.")
+        raise LLMUnavailableError("No Gemini credentials found.")
 
     monkeypatch.setattr(assistant.llm, "answer", no_llm)
     r = client.post("/api/chat", json={"question": "vacation days?"})

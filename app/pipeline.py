@@ -1,7 +1,7 @@
 """KnowledgeAssistant: the one object the API and CLI talk to.
 
 ingest:  file -> sections -> chunks -> embeddings -> vector store + docstore -> BM25 rebuild
-ask:     question (+ history) -> standalone query -> hybrid retrieval -> Claude answer with citations
+ask:     question (+ history) -> standalone query -> hybrid retrieval -> Gemini answer with citations
 """
 
 from __future__ import annotations

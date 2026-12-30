@@ -26,7 +26,7 @@ class LLMUnavailableError(RAGError):
 
 
 class ProviderError(RAGError):
-    """An external provider (Pinecone, Cohere, Claude) failed."""
+    """An external provider (Pinecone, Cohere, Gemini) failed."""
 
 
 @dataclass(frozen=True)
