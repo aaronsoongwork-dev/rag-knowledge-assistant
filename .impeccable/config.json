@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "app/static/index.html"
+        ],
+        "createdAt": "2026-12-29T14:51:09.901Z",
+        "reason": "Claude: the three-dot typing indicator appears only while a chat/search request is in flight and is replaced by the result; motion is tied to real pending work and disabled under prefers-reduced-motion"
+      }
+    ]
+  }
+}

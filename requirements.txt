@@ -1,0 +1,14 @@
+anthropic>=2.25,<3
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pymupdf>=1.24
+python-docx>=1.1
+langchain-text-splitters>=0.3
+numpy>=1.26
+python-dotenv>=1.0
+pinecone>=11,<12
+cohere>=7,<8
+
+# Optional: free local semantic embeddings (downloads a ~130 MB model on first use)
+# fastembed>=0.4

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Knowledge Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">K</span>
+      <div>
+        <h1>Knowledge Assistant</h1>
+        <p class="muted">Answers from your company documents</p>
+      </div>
+    </div>
+
+    <section class="panel">
+      <h2>Knowledge base</h2>
+      <label id="dropzone" class="dropzone" for="file-input">
+        <input id="file-input" type="file" multiple accept=".pdf,.docx,.txt,.md">
+        <strong>Upload documents</strong>
+        <span class="muted">Drop or click · PDF, DOCX, TXT, MD</span>
+      </label>
+      <div id="upload-log" class="upload-log" aria-live="polite"></div>
+      <ul id="doc-list" class="doc-list"></ul>
+      <p id="doc-empty" class="muted small">No documents yet.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Pipeline</h2>
+      <dl id="status" class="status"></dl>
+      <p id="stale-warning" class="warning small" hidden></p>
+    </section>
+  </aside>
+
+  <main class="main">
+    <header class="toolbar">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-view="ask" role="tab" aria-selected="true">Ask</button>
+        <button class="tab" data-view="search" role="tab" aria-selected="false">Search only</button>
+      </div>
+      <div id="search-options" class="search-options" hidden>
+        <label>Retriever
+          <select id="search-mode">
+            <option value="hybrid">Hybrid (BM25 + vector, RRF)</option>
+            <option value="bm25">BM25 only</option>
+            <option value="vector">Vector only</option>
+          </select>
+        </label>
+        <label class="check"><input id="search-rerank" type="checkbox" checked> Rerank</label>
+      </div>
+      <button id="new-chat" class="ghost">New conversation</button>
+    </header>
+
+    <div id="thread" class="thread" aria-live="polite">
+      <div id="welcome" class="welcome">
+        <h2>Ask anything about your company documents</h2>
+        <p class="muted">Answers cite the exact page or section they come from. Follow-up questions keep the context of the conversation.</p>
+        <div class="examples">
+          <button class="example">How many vacation days do new employees get?</button>
+          <button class="example">What are the password requirements?</button>
+          <button class="example">What is the API rate limit for the Atlas platform?</button>
+        </div>
+      </div>
+    </div>
+
+    <form id="composer" class="composer">
+      <textarea id="question" rows="1" placeholder="Ask a question…" maxlength="4000" required></textarea>
+      <button id="send" type="submit">Ask</button>
+    </form>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
